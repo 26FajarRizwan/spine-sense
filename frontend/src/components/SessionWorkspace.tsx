@@ -513,6 +513,17 @@ export function SessionWorkspace({ mode = "demo" }: SessionWorkspaceProps) {
           return;
         }
 
+        // The first detection compiles the GPU shaders and can block the page
+        // for several seconds. Run it now, while "Loading posture model" is on
+        // screen, so the freeze does not eat into the calibration countdown.
+        // The timestamp is pushed back so later frame timestamps stay strictly
+        // increasing, as VIDEO mode requires.
+        try {
+          landmarker.detectForVideo(video, Math.max(0, performance.now() - 1000));
+        } catch {
+          // A real detection failure is reported by the tracking loop below.
+        }
+
         setLoadingModel(false);
         setConnection("live");
         beginCalibration();
