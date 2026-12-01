@@ -79,12 +79,17 @@ const STATUS_TONES = {
   SLUMP: { label: "SLUMP", color: "#DC2626", background: "bg-red-50 text-red-800" },
 } as const;
 
+// Served from our own origin first (see scripts/copy-mediapipe-assets.mjs and
+// public/models) so tracking does not depend on CDN speed; CDNs are fallbacks.
 const WASM_SOURCES = [
+  "/mediapipe/wasm",
   "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.3/wasm",
   "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm",
 ];
-const POSE_MODEL_URL =
-  "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task";
+const POSE_MODEL_SOURCES = [
+  "/models/pose_landmarker_lite.task",
+  "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task",
+];
 const POSE_DELEGATES = ["GPU", "CPU"] as const;
 const ENGINE_TIMEOUT_MS = 20_000;
 const VIDEO_READY_TIMEOUT_MS = 5_000;
@@ -168,6 +173,7 @@ function waitForVideoFrame(video: HTMLVideoElement): Promise<void> {
 
 function loadPoseLandmarker(
   wasmSource: string,
+  modelSource: string,
   delegate: (typeof POSE_DELEGATES)[number],
 ): Promise<PoseLandmarker> {
   return new Promise((resolve, reject) => {
@@ -180,7 +186,7 @@ function loadPoseLandmarker(
     FilesetResolver.forVisionTasks(wasmSource)
       .then((fileset) =>
         PoseLandmarker.createFromOptions(fileset, {
-          baseOptions: { modelAssetPath: POSE_MODEL_URL, delegate },
+          baseOptions: { modelAssetPath: modelSource, delegate },
           runningMode: "VIDEO",
           numPoses: 1,
         }),
@@ -202,12 +208,14 @@ function loadPoseLandmarker(
 
 async function createPoseLandmarker(isCancelled: () => boolean): Promise<PoseLandmarker | null> {
   for (const wasmSource of WASM_SOURCES) {
-    for (const delegate of POSE_DELEGATES) {
-      if (isCancelled()) return null;
-      try {
-        return await loadPoseLandmarker(wasmSource, delegate);
-      } catch {
-        continue;
+    for (const modelSource of POSE_MODEL_SOURCES) {
+      for (const delegate of POSE_DELEGATES) {
+        if (isCancelled()) return null;
+        try {
+          return await loadPoseLandmarker(wasmSource, modelSource, delegate);
+        } catch {
+          continue;
+        }
       }
     }
   }
@@ -314,6 +322,7 @@ export function SessionWorkspace({ mode = "demo" }: SessionWorkspaceProps) {
   const [stretchPromptDismissedAt, setStretchPromptDismissedAt] = useState(0);
   const [active, setActive] = useState(false);
   const [loadingCamera, setLoadingCamera] = useState(false);
+  const [loadingModel, setLoadingModel] = useState(false);
   const [privacyMode, setPrivacyMode] = useState(false);
   const [analysis, setAnalysis] = useState<PostureAnalysis | null>(null);
   const [baseline, setBaseline] = useState<PostureBaseline | null>(null);
@@ -484,11 +493,13 @@ export function SessionWorkspace({ mode = "demo" }: SessionWorkspaceProps) {
 
         setLoadingCamera(false);
         setPredictionClass("Loading posture model");
+        setLoadingModel(true);
 
         try {
           landmarker = await createPoseLandmarker(() => cancelled);
         } catch (engineError) {
           if (cancelled) return;
+          setLoadingModel(false);
           setError(
             engineError instanceof Error ? engineError.message : "Posture tracking could not load.",
           );
@@ -502,6 +513,7 @@ export function SessionWorkspace({ mode = "demo" }: SessionWorkspaceProps) {
           return;
         }
 
+        setLoadingModel(false);
         setConnection("live");
         beginCalibration();
 
@@ -802,6 +814,7 @@ export function SessionWorkspace({ mode = "demo" }: SessionWorkspaceProps) {
       stream?.getTracks().forEach((track) => track.stop());
       if (videoElement) videoElement.srcObject = null;
       setLoadingCamera(false);
+      setLoadingModel(false);
       setConnection("standby");
       calibrationStartedRef.current = null;
     };
@@ -1109,6 +1122,18 @@ export function SessionWorkspace({ mode = "demo" }: SessionWorkspaceProps) {
             />
             {active ? (
               <div className="absolute left-1/2 top-4 flex -translate-x-1/2 flex-col items-center gap-2">
+                {loadingModel ? (
+                  <p
+                    role="status"
+                    className="inline-flex items-center gap-2 rounded-full bg-slate-900/80 px-4 py-2 text-center text-sm font-medium text-white"
+                  >
+                    <span
+                      aria-hidden="true"
+                      className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-white border-t-transparent"
+                    />
+                    Loading posture model…
+                  </p>
+                ) : null}
                 {calibrationSeconds > 0 ? (
                   <p className="rounded-full bg-slate-900/80 px-4 py-2 text-center text-sm font-medium text-white">
                     {calibrationGetReady
