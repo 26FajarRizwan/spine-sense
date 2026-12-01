@@ -123,7 +123,23 @@ class PostureInferenceEngine:
             model = joblib.load(path)
         except Exception:
             return None
-        return model if hasattr(model, "predict_proba") else None
+        if not hasattr(model, "predict_proba"):
+            return None
+        PostureInferenceEngine._use_single_thread(model)
+        return model
+
+    @staticmethod
+    def _use_single_thread(model) -> None:
+        # The classifier is trained with n_jobs=-1. At inference time that makes
+        # every predict_proba call spin up a worker pool, which costs far more
+        # than scoring a handful of rows.
+        estimators = [model]
+        for calibrated in getattr(model, "calibrated_classifiers_", []):
+            estimators.append(getattr(calibrated, "estimator", None))
+        estimators.append(getattr(model, "estimator", None))
+        for estimator in estimators:
+            if estimator is not None and hasattr(estimator, "n_jobs"):
+                estimator.n_jobs = 1
 
     @property
     def model_loaded(self) -> bool:
@@ -136,7 +152,14 @@ class PostureInferenceEngine:
         slouch_threshold: float,
     ) -> PosturePredictResponse:
         features = extract_features(landmarks, baseline)
+        return self._score(features, slouch_threshold, self._model_class(features))
 
+    def _score(
+        self,
+        features: dict[str, float],
+        slouch_threshold: float,
+        ml_result: tuple[str, float, float] | None,
+    ) -> PosturePredictResponse:
         neck = self._neck_alignment(features, slouch_threshold)
         shoulder = self._shoulder_balance(features, slouch_threshold)
         spine = self._spine_upright(features, slouch_threshold)
@@ -152,7 +175,6 @@ class PostureInferenceEngine:
         score = rule_score
         source = "biomechanical_rules"
 
-        ml_result = self._model_class(features)
         if ml_result is not None:
             posture_class, confidence, expected = ml_result
             score = min(
@@ -176,9 +198,13 @@ class PostureInferenceEngine:
     def analyze_batch(
         self, frames: list[PosturePredictRequest]
     ) -> BatchAnalyzeResponse:
+        features = [
+            extract_features(frame.landmarks, frame.baseline) for frame in frames
+        ]
+        ml_results = self._model_classes(features)
         results = [
-            self.predict(frame.landmarks, frame.baseline, frame.slouch_threshold)
-            for frame in frames
+            self._score(frame_features, frame.slouch_threshold, ml_result)
+            for frame, frame_features, ml_result in zip(frames, features, ml_results)
         ]
         scores = [result.score for result in results]
         distribution = Counter(result.posture_class for result in results)
@@ -195,22 +221,32 @@ class PostureInferenceEngine:
     def _model_class(
         self, features: dict[str, float]
     ) -> tuple[str, float, float] | None:
-        if self.model is None:
-            return None
+        return self._model_classes([features])[0]
+
+    def _model_classes(
+        self, features: list[dict[str, float]]
+    ) -> list[tuple[str, float, float] | None]:
+        """Scores every frame with a single predict_proba call."""
+        if self.model is None or not features:
+            return [None] * len(features)
         frame = pd.DataFrame(
-            [[features[name] for name in FEATURE_NAMES]], columns=FEATURE_NAMES
+            [[row[name] for name in FEATURE_NAMES] for row in features],
+            columns=FEATURE_NAMES,
         )
         try:
-            probabilities = self.model.predict_proba(frame)[0]
+            probability_rows = self.model.predict_proba(frame)
         except Exception:
-            return None
+            return [None] * len(features)
         labels = [str(label) for label in self.model.classes_]
-        best = int(np.argmax(probabilities))
-        expected = sum(
-            float(p) * CLASS_SCORES.get(label, 50.0)
-            for label, p in zip(labels, probabilities)
-        )
-        return labels[best], float(probabilities[best]), expected
+        results: list[tuple[str, float, float] | None] = []
+        for probabilities in probability_rows:
+            best = int(np.argmax(probabilities))
+            expected = sum(
+                float(p) * CLASS_SCORES.get(label, 50.0)
+                for label, p in zip(labels, probabilities)
+            )
+            results.append((labels[best], float(probabilities[best]), expected))
+        return results
 
     @staticmethod
     def _neck_alignment(features: dict[str, float], threshold: float) -> float:

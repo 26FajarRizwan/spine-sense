@@ -60,14 +60,6 @@ export function Footer() {
           <p className="mt-4 max-w-xs text-sm leading-6 text-slate-600">
             Realtime AI posture and ergonomics assistant for healthier desk sessions.
           </p>
-          <div className="mt-4 space-y-2 text-sm">
-            <a href="mailto:hello@spinesense.app" className="block font-medium text-brand underline-offset-2 hover:underline">
-              hello@spinesense.app
-            </a>
-            <a href="tel:+18005550123" className="block font-medium text-slate-700 underline-offset-2 hover:underline">
-              +1 800 555 0123
-            </a>
-          </div>
         </div>
 
         <div>
