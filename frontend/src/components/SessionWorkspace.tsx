@@ -11,6 +11,7 @@ import { useRouter } from "next/navigation";
 import {
   analyzePosture,
   createPostureBaseline,
+  isTallerThanBaseline,
   type PostureAnalysis,
   type PostureBaseline,
 } from "@/lib/posture/biomechanics";
@@ -78,17 +79,30 @@ const STATUS_TONES = {
   SLUMP: { label: "SLUMP", color: "#DC2626", background: "bg-red-50 text-red-800" },
 } as const;
 
+// Served from our own origin first (see scripts/copy-mediapipe-assets.mjs and
+// public/models) so tracking does not depend on CDN speed; CDNs are fallbacks.
 const WASM_SOURCES = [
+  "/mediapipe/wasm",
   "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.3/wasm",
   "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm",
 ];
-const POSE_MODEL_URL =
-  "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task";
+const POSE_MODEL_SOURCES = [
+  "/models/pose_landmarker_lite.task",
+  "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task",
+];
 const POSE_DELEGATES = ["GPU", "CPU"] as const;
 const ENGINE_TIMEOUT_MS = 20_000;
 const VIDEO_READY_TIMEOUT_MS = 5_000;
 const BACKGROUND_INTERVAL_MS = 500;
 const NOTIFICATION_COOLDOWN_MS = 12_000;
+// Give the user time to settle after clicking Start Camera before the
+// baseline is captured, so it is not recorded while they look at the keyboard.
+const CALIBRATION_LEAD_IN_MS = 3_000;
+const CALIBRATION_CAPTURE_MS = 5_000;
+// If the user holds a clearly taller posture than the baseline for this long,
+// that posture becomes the new baseline.
+const BASELINE_UPGRADE_HOLD_MS = 3_000;
+const BASELINE_UPGRADE_MIN_FRAMES = 15;
 const DEFAULT_TITLE = "SpineSense";
 const ALERT_TITLE = "Posture Alert | SpineSense";
 
@@ -159,6 +173,7 @@ function waitForVideoFrame(video: HTMLVideoElement): Promise<void> {
 
 function loadPoseLandmarker(
   wasmSource: string,
+  modelSource: string,
   delegate: (typeof POSE_DELEGATES)[number],
 ): Promise<PoseLandmarker> {
   return new Promise((resolve, reject) => {
@@ -171,7 +186,7 @@ function loadPoseLandmarker(
     FilesetResolver.forVisionTasks(wasmSource)
       .then((fileset) =>
         PoseLandmarker.createFromOptions(fileset, {
-          baseOptions: { modelAssetPath: POSE_MODEL_URL, delegate },
+          baseOptions: { modelAssetPath: modelSource, delegate },
           runningMode: "VIDEO",
           numPoses: 1,
         }),
@@ -193,12 +208,14 @@ function loadPoseLandmarker(
 
 async function createPoseLandmarker(isCancelled: () => boolean): Promise<PoseLandmarker | null> {
   for (const wasmSource of WASM_SOURCES) {
-    for (const delegate of POSE_DELEGATES) {
-      if (isCancelled()) return null;
-      try {
-        return await loadPoseLandmarker(wasmSource, delegate);
-      } catch {
-        continue;
+    for (const modelSource of POSE_MODEL_SOURCES) {
+      for (const delegate of POSE_DELEGATES) {
+        if (isCancelled()) return null;
+        try {
+          return await loadPoseLandmarker(wasmSource, modelSource, delegate);
+        } catch {
+          continue;
+        }
       }
     }
   }
@@ -274,6 +291,8 @@ export function SessionWorkspace({ mode = "demo" }: SessionWorkspaceProps) {
   const baselineRef = useRef<PostureBaseline | null>(null);
   const calibrationFramesRef = useRef<NormalizedLandmark[][]>([]);
   const calibrationStartedRef = useRef<number | null>(null);
+  const tallerSinceRef = useRef<number | null>(null);
+  const tallerFramesRef = useRef<NormalizedLandmark[][]>([]);
   const settingsRef = useRef(INITIAL_ALERT_SETTINGS);
   const startedAtRef = useRef<number | null>(null);
   const completedDurationRef = useRef<number | null>(null);
@@ -303,10 +322,12 @@ export function SessionWorkspace({ mode = "demo" }: SessionWorkspaceProps) {
   const [stretchPromptDismissedAt, setStretchPromptDismissedAt] = useState(0);
   const [active, setActive] = useState(false);
   const [loadingCamera, setLoadingCamera] = useState(false);
+  const [loadingModel, setLoadingModel] = useState(false);
   const [privacyMode, setPrivacyMode] = useState(false);
   const [analysis, setAnalysis] = useState<PostureAnalysis | null>(null);
   const [baseline, setBaseline] = useState<PostureBaseline | null>(null);
   const [calibrationSeconds, setCalibrationSeconds] = useState(0);
+  const [calibrationGetReady, setCalibrationGetReady] = useState(false);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [slumpCount, setSlumpCount] = useState(0);
   const [alertActive, setAlertActive] = useState(false);
@@ -358,7 +379,10 @@ export function SessionWorkspace({ mode = "demo" }: SessionWorkspaceProps) {
     setBaseline(null);
     calibrationFramesRef.current = [];
     calibrationStartedRef.current = performance.now();
-    setCalibrationSeconds(5);
+    tallerSinceRef.current = null;
+    tallerFramesRef.current = [];
+    setCalibrationGetReady(true);
+    setCalibrationSeconds(Math.ceil(CALIBRATION_LEAD_IN_MS / 1000));
     setAnalysis(null);
     analysisRef.current = null;
     setPredictionClass("Calibrating");
@@ -469,11 +493,13 @@ export function SessionWorkspace({ mode = "demo" }: SessionWorkspaceProps) {
 
         setLoadingCamera(false);
         setPredictionClass("Loading posture model");
+        setLoadingModel(true);
 
         try {
           landmarker = await createPoseLandmarker(() => cancelled);
         } catch (engineError) {
           if (cancelled) return;
+          setLoadingModel(false);
           setError(
             engineError instanceof Error ? engineError.message : "Posture tracking could not load.",
           );
@@ -487,6 +513,7 @@ export function SessionWorkspace({ mode = "demo" }: SessionWorkspaceProps) {
           return;
         }
 
+        setLoadingModel(false);
         setConnection("live");
         beginCalibration();
 
@@ -527,15 +554,26 @@ export function SessionWorkspace({ mode = "demo" }: SessionWorkspaceProps) {
               const landmarks = result.landmarks[0];
               const calibrationStarted = calibrationStartedRef.current;
               if (calibrationStarted !== null) {
-                if (landmarks?.length === 33) calibrationFramesRef.current.push(landmarks);
-                const remaining = Math.max(
-                  0,
-                  5 - Math.floor((timestamp - calibrationStarted) / 1000),
-                );
-                setCalibrationSeconds(remaining);
-                if (timestamp - calibrationStarted >= 5000) {
+                const calibrationElapsed = timestamp - calibrationStarted;
+                if (calibrationElapsed < CALIBRATION_LEAD_IN_MS) {
+                  setCalibrationGetReady(true);
+                  setCalibrationSeconds(
+                    Math.ceil((CALIBRATION_LEAD_IN_MS - calibrationElapsed) / 1000),
+                  );
+                } else {
+                  setCalibrationGetReady(false);
+                  if (landmarks?.length === 33) calibrationFramesRef.current.push(landmarks);
+                  const remaining = Math.max(
+                    0,
+                    CALIBRATION_CAPTURE_MS / 1000 -
+                      Math.floor((calibrationElapsed - CALIBRATION_LEAD_IN_MS) / 1000),
+                  );
+                  setCalibrationSeconds(remaining);
+                }
+                if (calibrationElapsed >= CALIBRATION_LEAD_IN_MS + CALIBRATION_CAPTURE_MS) {
                   const nextBaseline = createPostureBaseline(calibrationFramesRef.current);
                   calibrationStartedRef.current = null;
+                  setCalibrationGetReady(false);
                   if (nextBaseline) {
                     baselineRef.current = nextBaseline;
                     setBaseline(nextBaseline);
@@ -557,8 +595,32 @@ export function SessionWorkspace({ mode = "demo" }: SessionWorkspaceProps) {
                   STATUS_TONES[analysisRef.current?.status ?? "GOOD"].color,
                 );
 
-                const currentBaseline = baselineRef.current;
+                let currentBaseline = baselineRef.current;
                 if (currentBaseline) {
+                  if (isTallerThanBaseline(landmarks, currentBaseline)) {
+                    if (tallerSinceRef.current === null) {
+                      tallerSinceRef.current = timestamp;
+                      tallerFramesRef.current = [];
+                    }
+                    tallerFramesRef.current.push(landmarks);
+                    if (
+                      timestamp - tallerSinceRef.current >= BASELINE_UPGRADE_HOLD_MS &&
+                      tallerFramesRef.current.length >= BASELINE_UPGRADE_MIN_FRAMES
+                    ) {
+                      const upgradedBaseline = createPostureBaseline(tallerFramesRef.current);
+                      tallerSinceRef.current = null;
+                      tallerFramesRef.current = [];
+                      if (upgradedBaseline) {
+                        baselineRef.current = upgradedBaseline;
+                        setBaseline(upgradedBaseline);
+                        currentBaseline = upgradedBaseline;
+                      }
+                    }
+                  } else {
+                    tallerSinceRef.current = null;
+                    tallerFramesRef.current = [];
+                  }
+
                   const nextAnalysis = analyzePosture(
                     landmarks,
                     currentBaseline,
@@ -752,6 +814,7 @@ export function SessionWorkspace({ mode = "demo" }: SessionWorkspaceProps) {
       stream?.getTracks().forEach((track) => track.stop());
       if (videoElement) videoElement.srcObject = null;
       setLoadingCamera(false);
+      setLoadingModel(false);
       setConnection("standby");
       calibrationStartedRef.current = null;
     };
@@ -1059,9 +1122,23 @@ export function SessionWorkspace({ mode = "demo" }: SessionWorkspaceProps) {
             />
             {active ? (
               <div className="absolute left-1/2 top-4 flex -translate-x-1/2 flex-col items-center gap-2">
+                {loadingModel ? (
+                  <p
+                    role="status"
+                    className="inline-flex items-center gap-2 rounded-full bg-slate-900/80 px-4 py-2 text-center text-sm font-medium text-white"
+                  >
+                    <span
+                      aria-hidden="true"
+                      className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-white border-t-transparent"
+                    />
+                    Loading posture model…
+                  </p>
+                ) : null}
                 {calibrationSeconds > 0 ? (
                   <p className="rounded-full bg-slate-900/80 px-4 py-2 text-center text-sm font-medium text-white">
-                    Hold upright posture for calibration: {calibrationSeconds} seconds
+                    {calibrationGetReady
+                      ? `Get ready: sit upright and look at the screen (${calibrationSeconds})`
+                      : `Hold upright posture for calibration: ${calibrationSeconds} seconds`}
                   </p>
                 ) : null}
                 {alertActive ? (
@@ -1105,7 +1182,9 @@ export function SessionWorkspace({ mode = "demo" }: SessionWorkspaceProps) {
           <p className="mt-3 text-center text-sm font-medium text-slate-700">
             {analysis?.cue ??
               (active && calibrationSeconds > 0
-                ? "Hold an upright posture while your baseline is captured"
+                ? calibrationGetReady
+                  ? "Sit upright and look at the screen. Calibration starts shortly"
+                  : "Hold an upright posture while your baseline is captured"
                 : "Calibrate to begin your posture analysis")}
           </p>
 
