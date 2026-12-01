@@ -318,8 +318,14 @@ export function SessionWorkspace({ mode = "demo" }: SessionWorkspaceProps) {
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
+  // Render-safe mirrors of scoreSamplesRef > 0 and of a session that is
+  // running or still waiting to be saved (startedAtRef / completedDurationRef).
+  const [hasScoreSamples, setHasScoreSamples] = useState(false);
+  const [sessionPending, setSessionPending] = useState(false);
 
-  settingsRef.current = alertSettings;
+  useEffect(() => {
+    settingsRef.current = alertSettings;
+  }, [alertSettings]);
   useEffect(() => {
     predictionClassRef.current = predictionClass;
   }, [predictionClass]);
@@ -370,8 +376,10 @@ export function SessionWorkspace({ mode = "demo" }: SessionWorkspaceProps) {
 
   useEffect(() => {
     if (!protectedMode) {
-      setAlertSettings(toAlertSettings(loadSettings()));
-      return;
+      const timeout = window.setTimeout(() => {
+        setAlertSettings(toAlertSettings(loadSettings()));
+      }, 0);
+      return () => window.clearTimeout(timeout);
     }
     if (!user) return;
     const userId = user.id;
@@ -426,6 +434,7 @@ export function SessionWorkspace({ mode = "demo" }: SessionWorkspaceProps) {
     }
 
     let cancelled = false;
+    const videoElement = videoRef.current;
     let stream: MediaStream | null = null;
     let landmarker: PoseLandmarker | null = null;
     let frameId = 0;
@@ -582,6 +591,7 @@ export function SessionWorkspace({ mode = "demo" }: SessionWorkspaceProps) {
                     analysisRef.current = displayAnalysis;
                     scoreTotalRef.current += displayAnalysis.score;
                     scoreSamplesRef.current += 1;
+                    if (scoreSamplesRef.current === 1) setHasScoreSamples(true);
                     notifyPosture(timestamp, displayAnalysis);
 
                     const settings = settingsRef.current;
@@ -740,7 +750,7 @@ export function SessionWorkspace({ mode = "demo" }: SessionWorkspaceProps) {
       }
       landmarker?.close();
       stream?.getTracks().forEach((track) => track.stop());
-      if (videoRef.current) videoRef.current.srcObject = null;
+      if (videoElement) videoElement.srcObject = null;
       setLoadingCamera(false);
       setConnection("standby");
       calibrationStartedRef.current = null;
@@ -769,6 +779,8 @@ export function SessionWorkspace({ mode = "demo" }: SessionWorkspaceProps) {
     setAlertActive(false);
     scoreTotalRef.current = 0;
     scoreSamplesRef.current = 0;
+    setHasScoreSamples(false);
+    setSessionPending(true);
     slumpCountRef.current = 0;
     setElapsedSeconds(0);
     setSlumpCount(0);
@@ -825,6 +837,7 @@ export function SessionWorkspace({ mode = "demo" }: SessionWorkspaceProps) {
       if (insertError) throw new Error(`Could not save session: ${insertError.message}`);
       setSaved(true);
       completedDurationRef.current = null;
+      setSessionPending(false);
     } catch (saveFailure) {
       setSaveError(
         saveFailure instanceof Error ? saveFailure.message : "Could not save this session.",
@@ -1160,12 +1173,9 @@ export function SessionWorkspace({ mode = "demo" }: SessionWorkspaceProps) {
             disabled={
               saving ||
               !baseline ||
-              scoreSamplesRef.current === 0 ||
+              !hasScoreSamples ||
               elapsedSeconds === 0 ||
-              (!active &&
-                !saveError &&
-                completedDurationRef.current === null &&
-                startedAtRef.current === null)
+              (!active && !saveError && !sessionPending)
             }
             className="inline-flex h-11 items-center justify-center rounded-xl bg-brand px-5 text-sm font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
           >
