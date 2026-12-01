@@ -140,14 +140,6 @@ function GoogleMark() {
   );
 }
 
-function AppleMark() {
-  return (
-    <svg viewBox="0 0 24 24" className="h-5 w-5 fill-current" aria-hidden="true">
-      <path d="M17.05 12.54c-.02-2.16 1.76-3.2 1.84-3.25a3.96 3.96 0 0 0-3.12-1.69c-1.31-.14-2.57.78-3.24.78-.68 0-1.72-.76-2.82-.74a4.15 4.15 0 0 0-3.49 2.13c-1.5 2.6-.38 6.43 1.06 8.54.7 1.03 1.52 2.18 2.61 2.14 1.06-.04 1.46-.69 2.74-.69 1.28 0 1.64.69 2.75.67 1.14-.02 1.85-1.04 2.55-2.07a8.52 8.52 0 0 0 1.16-2.4 3.72 3.72 0 0 1-2.04-3.42ZM14.92 6.21a3.8 3.8 0 0 0 .87-2.72 3.86 3.86 0 0 0-2.5 1.3 3.62 3.62 0 0 0-.9 2.61 3.19 3.19 0 0 0 2.53-1.19Z" />
-    </svg>
-  );
-}
-
 function FeatureCard({
   icon: Icon,
   title,
@@ -348,7 +340,7 @@ export function AuthForm({ initialSignupOpen = false }: AuthFormProps) {
     }
   }
 
-  async function oauth(provider: "google" | "apple") {
+  async function oauth(provider: "google") {
     setNotice(null);
     const supabase = getSupabaseBrowserClient();
     if (!supabase || !configured) {
@@ -361,7 +353,6 @@ export function AuthForm({ initialSignupOpen = false }: AuthFormProps) {
         provider,
         options: {
           redirectTo: `${window.location.origin}/auth/callback`,
-          queryParams: { access_type: "offline", prompt: "consent" },
         },
       });
       if (error) throw error;
@@ -453,10 +444,6 @@ export function AuthForm({ initialSignupOpen = false }: AuthFormProps) {
               <button type="button" onClick={() => void oauth("google")} disabled={busy} className="inline-flex h-11 items-center justify-center gap-2.5 rounded-xl border border-slate-200 bg-white text-sm font-semibold hover:bg-slate-50 disabled:opacity-60">
                 <GoogleMark />
                 {loadingAction === "google" ? <><Spinner /> Connecting</> : "Continue with Google"}
-              </button>
-              <button type="button" onClick={() => void oauth("apple")} disabled={busy} className="inline-flex h-11 items-center justify-center gap-2.5 rounded-xl bg-[#0F172A] text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-60">
-                <AppleMark />
-                {loadingAction === "apple" ? <><Spinner /> Connecting</> : "Continue with Apple"}
               </button>
             </div>
 
