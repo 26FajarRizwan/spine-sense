@@ -193,6 +193,31 @@ const NATURAL_DEPTH_ZONE = 0.04;
 const NATURAL_TILT_ZONE = 4;
 const DEPTH_MULTIPLIER = 90;
 const CHIN_LIFT_MULTIPLIER = 65;
+// How much higher the head must sit above the shoulders, relative to the
+// baseline, before we treat the user as sitting taller than when calibrated.
+const TALLER_EAR_RATIO_GAIN = 0.1;
+const TALLER_NOSE_RISE = 0.05;
+
+function isTaller(current: RawMetrics, reference: PostureBaseline): boolean {
+  return (
+    current.earShoulderRatio >= reference.earShoulderRatio * (1 + TALLER_EAR_RATIO_GAIN) &&
+    current.noseToShoulderY >= reference.noseToShoulderY + TALLER_NOSE_RISE
+  );
+}
+
+/**
+ * True when both the ears and the nose sit clearly higher above the shoulders
+ * than in the baseline. That happens when the user straightens up after
+ * calibrating in a slumped or head-down posture; reclining or lifting the chin
+ * does not raise the ears this way.
+ */
+export function isTallerThanBaseline(
+  landmarks: NormalizedLandmark[],
+  baseline: PostureBaseline,
+): boolean {
+  const current = extractRawMetrics(landmarks);
+  return current !== null && isTaller(current, baseline);
+}
 
 function deadZone(value: number, zone: number): number {
   const magnitude = Math.max(0, Math.abs(value) - zone);
@@ -229,20 +254,30 @@ export function analyzePosture(
     ? current.torsoAngle - reference.torsoAngle
     : 0;
 
-  const neckShift = deadZone(forwardHeadDelta, NATURAL_ANGLE_ZONE);
+  // Sitting taller than the baseline is an improvement, not a recline. Ignore
+  // the "head moved up/back" signals in that case and keep only the ones that
+  // point toward slumping.
+  const sittingTaller = Boolean(baseline) && isTaller(current, reference);
+  const rawNeckShift = deadZone(forwardHeadDelta, NATURAL_ANGLE_ZONE);
+  const neckShift = sittingTaller ? Math.max(0, rawNeckShift) : rawNeckShift;
   const tiltShift = deadZone(tiltDelta, NATURAL_TILT_ZONE);
-  const compressionShift = deadZone(compression, NATURAL_DEPTH_ZONE);
+  const rawCompressionShift = deadZone(compression, NATURAL_DEPTH_ZONE);
+  const compressionShift = sittingTaller
+    ? Math.max(0, rawCompressionShift)
+    : rawCompressionShift;
   const squashShift = deadZone(torsoSquash, NATURAL_DEPTH_ZONE);
   const depthShift = deadZone(depthDelta, NATURAL_DEPTH_ZONE);
   const torsoShift = deadZone(torsoAngleDelta, NATURAL_ANGLE_ZONE);
-  const noseShift = baseline
+  const rawNoseShift = baseline
     ? deadZone(current.noseToShoulderY - reference.noseToShoulderY, NATURAL_DEPTH_ZONE) /
       Math.max(Math.abs(reference.noseToShoulderY), 0.05)
     : 0;
-  const chinLift = baseline
-    ? deadZone(reference.noseEarGap - current.noseEarGap, NATURAL_DEPTH_ZONE) *
-      CHIN_LIFT_MULTIPLIER
-    : 0;
+  const noseShift = sittingTaller ? Math.min(0, rawNoseShift) : rawNoseShift;
+  const chinLift =
+    baseline && !sittingTaller
+      ? deadZone(reference.noseEarGap - current.noseEarGap, NATURAL_DEPTH_ZONE) *
+        CHIN_LIFT_MULTIPLIER
+      : 0;
   const reclineAmount = Math.max(
     0,
     depthShift * DEPTH_MULTIPLIER,
