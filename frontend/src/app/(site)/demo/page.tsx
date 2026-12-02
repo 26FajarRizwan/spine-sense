@@ -1,5 +1,4 @@
 import type { Metadata } from "next";
-import { SessionWorkspace } from "@/components/SessionWorkspace";
 
 export const metadata: Metadata = {
   title: "Demo session",
@@ -7,6 +6,8 @@ export const metadata: Metadata = {
     "Try the camera feed, skeleton overlay, score gauge and audio alerts in guest demo mode.",
 };
 
+// The workspace is rendered by LiveSessionHost in the site layout so that a
+// running session survives navigation to other pages.
 export default function DemoPage() {
-  return <SessionWorkspace mode="demo" />;
+  return null;
 }

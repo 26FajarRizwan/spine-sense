@@ -1,5 +1,4 @@
 import type { Metadata } from "next";
-import { SessionWorkspace } from "@/components/SessionWorkspace";
 
 export const metadata: Metadata = {
   title: "Live session",
@@ -7,6 +6,8 @@ export const metadata: Metadata = {
     "Track your live posture score, session duration and slump alerts.",
 };
 
+// The workspace is rendered by LiveSessionHost in the site layout so that a
+// running session survives navigation to other pages.
 export default function SessionPage() {
-  return <SessionWorkspace mode="authenticated" />;
+  return null;
 }

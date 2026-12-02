@@ -1,8 +1,16 @@
 "use client";
 
 import type { NormalizedLandmark, PoseLandmarker } from "@mediapipe/tasks-vision";
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { Bell, BellOff, BellRing, Camera, CameraOff, Eye, EyeOff } from "lucide-react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   analyzePosture,
@@ -29,6 +37,10 @@ import { playCriticalSlumpAlert } from "@/utils/audioAlert";
 
 interface SessionWorkspaceProps {
   mode?: "demo" | "authenticated";
+  /** False while the user is on another page and the session runs in the background. */
+  visible?: boolean;
+  /** Reports whether a running or unsaved session needs the workspace to stay mounted. */
+  onKeepAliveChange?: (keepAlive: boolean) => void;
 }
 
 interface AlertSettings {
@@ -214,7 +226,11 @@ function drawPose(
   }
 }
 
-export function SessionWorkspace({ mode = "demo" }: SessionWorkspaceProps) {
+export function SessionWorkspace({
+  mode = "demo",
+  visible = true,
+  onKeepAliveChange,
+}: SessionWorkspaceProps) {
   const router = useRouter();
   const { user, loading: authLoading, isAuthenticated } = useAuth();
   const { setConnection } = useSessionConnection();
@@ -227,6 +243,7 @@ export function SessionWorkspace({ mode = "demo" }: SessionWorkspaceProps) {
   const tallerSinceRef = useRef<number | null>(null);
   const tallerFramesRef = useRef<NormalizedLandmark[][]>([]);
   const settingsRef = useRef(INITIAL_ALERT_SETTINGS);
+  const loadedSettingsKeyRef = useRef<string | null>(null);
   const startedAtRef = useRef<number | null>(null);
   const completedDurationRef = useRef<number | null>(null);
   const slumpStartedRef = useRef<number | null>(null);
@@ -328,14 +345,44 @@ export function SessionWorkspace({ mode = "demo" }: SessionWorkspaceProps) {
     setAlertActive(false);
   }, []);
 
-  useEffect(() => {
-    if (protectedMode && !authLoading && !isAuthenticated) router.replace("/login");
-  }, [authLoading, isAuthenticated, protectedMode, router]);
+  // A signed out user loses their running session, so the workspace is no
+  // longer kept alive in the background.
+  const keepAlive = protectedMode
+    ? isAuthenticated && (active || sessionPending)
+    : active;
 
   useEffect(() => {
+    onKeepAliveChange?.(keepAlive);
+    return () => onKeepAliveChange?.(false);
+  }, [keepAlive, onKeepAliveChange]);
+
+  // If the whole site layout is hidden (for example on the way to the login
+  // page), Next.js runs the effect cleanups below and the camera stops. Mark
+  // the session as stopped so the camera does not restart by itself later.
+  useLayoutEffect(() => () => setActive(false), []);
+
+  useEffect(() => {
+    if (visible && protectedMode && !authLoading && !isAuthenticated) {
+      router.replace("/login");
+    }
+  }, [authLoading, isAuthenticated, protectedMode, router, visible]);
+
+  // Settings are reloaded each time the workspace is shown, so changes made on
+  // the settings page reach a session that kept running in the background.
+  // They are only applied when they differ from the last load, so quick
+  // in-session toggles survive a trip to another page.
+  useEffect(() => {
+    if (!visible) return;
+    const applyLoadedSettings = (next: AlertSettings) => {
+      const key = JSON.stringify(next);
+      if (key === loadedSettingsKeyRef.current) return;
+      loadedSettingsKeyRef.current = key;
+      setAlertSettings(next);
+    };
+
     if (!protectedMode) {
       const timeout = window.setTimeout(() => {
-        setAlertSettings(toAlertSettings(loadSettings()));
+        applyLoadedSettings(toAlertSettings(loadSettings()));
       }, 0);
       return () => window.clearTimeout(timeout);
     }
@@ -366,7 +413,7 @@ export function SessionWorkspace({ mode = "demo" }: SessionWorkspaceProps) {
           profileSettings,
         );
         saveSettings(resolved);
-        setAlertSettings(toAlertSettings(resolved));
+        applyLoadedSettings(toAlertSettings(resolved));
       } catch (loadError) {
         if (!cancelled) {
           setSettingsError(
@@ -382,7 +429,7 @@ export function SessionWorkspace({ mode = "demo" }: SessionWorkspaceProps) {
     return () => {
       cancelled = true;
     };
-  }, [protectedMode, user]);
+  }, [protectedMode, user, visible]);
 
   useEffect(() => {
     if (protectedMode && (authLoading || !isAuthenticated)) return;
@@ -866,7 +913,7 @@ export function SessionWorkspace({ mode = "demo" }: SessionWorkspaceProps) {
 
   if (protectedMode && (authLoading || !isAuthenticated)) {
     return (
-      <div className="container mx-auto max-w-xl px-6 py-20 text-center">
+      <div hidden={!visible} className="container mx-auto max-w-xl px-6 py-20 text-center">
         <p className="text-sm font-medium text-slate-600">
           {authLoading ? "Checking your session" : "Redirecting to sign in"}
         </p>
@@ -890,8 +937,39 @@ export function SessionWorkspace({ mode = "demo" }: SessionWorkspaceProps) {
     ["Spine Upright", analysis?.spineUpright ?? 0],
   ] as const;
 
-  return (
-    <div className="container mx-auto max-w-7xl px-5 py-8 sm:px-6 lg:py-10">
+  // While the user is on another page the workspace is hidden, so this pill
+  // shows that the camera is still tracking and links back to the session.
+  const backgroundPill =
+    !visible && active ? (
+      <Link
+        href={protectedMode ? "/session" : "/demo"}
+        className="fixed bottom-4 right-4 z-40 inline-flex max-w-[calc(100vw-2rem)] items-center gap-3 rounded-full border border-slate-200 bg-white py-2 pl-3 pr-4 text-sm shadow-lg hover:border-brand"
+      >
+        <span className="relative flex h-2.5 w-2.5 shrink-0" aria-hidden="true">
+          <span
+            className="absolute inline-flex h-full w-full animate-ping rounded-full opacity-75"
+            style={{ backgroundColor: tone.color }}
+          />
+          <span
+            className="relative inline-flex h-2.5 w-2.5 rounded-full"
+            style={{ backgroundColor: tone.color }}
+          />
+        </span>
+        <span className="font-semibold text-slate-900">
+          {alertActive ? "Slump alert" : "Session live"}
+        </span>
+        <time className="font-mono tabular-nums text-slate-600">
+          {formatDuration(elapsedSeconds)}
+        </time>
+        {analysis ? (
+          <span className="hidden text-slate-600 sm:inline">Score {analysis.score}</span>
+        ) : null}
+        <span className="font-semibold text-brand">Return</span>
+      </Link>
+    ) : null;
+
+  const workspace = (
+    <div hidden={!visible} className="container mx-auto max-w-7xl px-5 py-8 sm:px-6 lg:py-10">
       {stretchOpen ? <StretchBreakModal onClose={() => setStretchOpen(false)} /> : null}
       <div className="mb-6 flex flex-wrap items-end justify-between gap-5">
         <div>
@@ -1237,5 +1315,12 @@ export function SessionWorkspace({ mode = "demo" }: SessionWorkspaceProps) {
         </div>
       ) : null}
     </div>
+  );
+
+  return (
+    <>
+      {workspace}
+      {backgroundPill}
+    </>
   );
 }

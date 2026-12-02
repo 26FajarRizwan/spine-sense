@@ -15,6 +15,7 @@ import {
   Timer,
   type LucideIcon,
 } from "lucide-react";
+import { StartSessionLink } from "@/components/StartSessionLink";
 
 export const metadata: Metadata = {
   title: "Home",
@@ -116,8 +117,7 @@ export default function HomePage() {
             </p>
 
             <div className="mt-6 flex flex-wrap items-center gap-3">
-              <Link
-                href="/demo"
+              <StartSessionLink
                 className="group inline-flex h-11 items-center gap-2 rounded-xl bg-spine px-5 text-sm font-semibold text-white shadow-xs transition-[background-color,transform] duration-200 hover:bg-spine-hover focus-visible:outline-spine active:scale-[0.99]"
               >
                 <Play className="h-4 w-4" aria-hidden="true" />
@@ -126,7 +126,7 @@ export default function HomePage() {
                   className="h-4 w-4 transition-transform duration-200 group-hover:translate-x-0.5"
                   aria-hidden="true"
                 />
-              </Link>
+              </StartSessionLink>
               <Link
                 href="/dashboard"
                 className="inline-flex h-11 items-center gap-2 rounded-xl border border-line bg-white px-5 text-sm font-semibold text-ink shadow-xs transition-[color,border-color,transform] duration-200 hover:border-brand hover:text-brand active:scale-[0.99]"
@@ -320,13 +320,12 @@ export default function HomePage() {
               <p className="mt-1 text-sm leading-6 text-ink-soft">
                 Open your camera and see your skeleton scored in realtime.
               </p>
-              <Link
-                href="/demo"
+              <StartSessionLink
                 className="mt-4 inline-flex h-10 items-center gap-2 rounded-xl bg-spine px-4 text-sm font-semibold text-white shadow-xs transition-[background-color,transform] duration-200 hover:bg-spine-hover active:scale-[0.99]"
               >
                 <Play className="h-4 w-4" aria-hidden="true" />
                 Start Live Session
-              </Link>
+              </StartSessionLink>
             </div>
             <div className="border-brand/25 bg-white p-6">
               <p className="text-sm font-semibold text-brand">Review your progress</p>

@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { Footer } from "@/components/Footer";
 import { Header } from "@/components/Header";
+import { StartSessionLink } from "@/components/StartSessionLink";
 
 export const metadata: Metadata = {
   title: "Page not found",
@@ -18,7 +19,7 @@ export default function NotFound() {
           Page not found
         </h1>
         <p className="mt-3 max-w-md text-sm leading-6 text-ink-soft">
-          That route does not exist. Head home, open the dashboard, or try a live demo session.
+          That route does not exist. Head home or start a live posture session.
         </p>
         <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
           <Link
@@ -27,12 +28,11 @@ export default function NotFound() {
           >
             Go home
           </Link>
-          <Link
-            href="/demo"
+          <StartSessionLink
             className="inline-flex h-11 min-w-[7.5rem] items-center justify-center rounded-xl border border-line bg-white px-5 text-sm font-semibold text-ink transition-colors hover:border-spine/30 hover:text-spine"
           >
-            Live demo
-          </Link>
+            Live session
+          </StartSessionLink>
         </div>
       </main>
       <Footer />
