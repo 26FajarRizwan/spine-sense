@@ -6,6 +6,7 @@ import joblib
 import numpy as np
 import pandas as pd
 
+from app.fast_forest import build_fast_predictor
 from app.schemas import (
     BaselineMetrics,
     BatchAnalyzeResponse,
@@ -61,6 +62,7 @@ SPINE_WEIGHT = 0.35
 MODEL_BLEND = 0.40
 MIN_SUBSCORE_MARGIN = 12.0
 PENALTY_AT_THRESHOLD = 66.0
+FAST_PATH_MAX_ROWS = 128
 
 
 def _clamp(value: float, low: float = 0.0, high: float = 1.0) -> float:
@@ -114,6 +116,13 @@ class PostureInferenceEngine:
     def __init__(self, model_path: Path) -> None:
         self.model_path = model_path
         self.model = self._load(model_path)
+        # Same probabilities as the model in about 2 ms instead of about
+        # 0.2 to 0.3 seconds. None means the model is used directly.
+        self._fast_model = (
+            build_fast_predictor(self.model, FEATURE_NAMES)
+            if self.model is not None
+            else None
+        )
 
     @staticmethod
     def _load(path: Path):
@@ -229,12 +238,9 @@ class PostureInferenceEngine:
         """Scores every frame with a single predict_proba call."""
         if self.model is None or not features:
             return [None] * len(features)
-        frame = pd.DataFrame(
-            [[row[name] for name in FEATURE_NAMES] for row in features],
-            columns=FEATURE_NAMES,
-        )
+        rows = [[row[name] for name in FEATURE_NAMES] for row in features]
         try:
-            probability_rows = self.model.predict_proba(frame)
+            probability_rows = self._predict_proba(rows)
         except Exception:
             return [None] * len(features)
         labels = [str(label) for label in self.model.classes_]
@@ -247,6 +253,19 @@ class PostureInferenceEngine:
             )
             results.append((labels[best], float(probabilities[best]), expected))
         return results
+
+    def _predict_proba(self, rows: list[list[float]]) -> np.ndarray:
+        values = np.asarray(rows, dtype=float)
+        # The fast path costs about a millisecond per row, while the model has
+        # a fixed cost of about 0.2 seconds per call, so large session batches
+        # stay with the model. Missing values also go to the model.
+        if (
+            self._fast_model is not None
+            and len(values) <= FAST_PATH_MAX_ROWS
+            and np.isfinite(values).all()
+        ):
+            return self._fast_model.predict_proba(values)
+        return self.model.predict_proba(pd.DataFrame(values, columns=FEATURE_NAMES))
 
     @staticmethod
     def _neck_alignment(features: dict[str, float], threshold: float) -> float:
