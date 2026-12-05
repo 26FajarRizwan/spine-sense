@@ -9,7 +9,16 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { Bell, BellOff, BellRing, Camera, CameraOff, Eye, EyeOff } from "lucide-react";
+import {
+  Bell,
+  BellOff,
+  BellRing,
+  Camera,
+  CameraOff,
+  Eye,
+  EyeOff,
+  PictureInPicture2,
+} from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -33,6 +42,11 @@ import { getSupabaseBrowserClient } from "@/lib/supabaseClient";
 import { useAuth } from "@/lib/useAuth";
 import { useSessionConnection } from "@/components/SessionProvider";
 import { StretchBreakModal } from "@/components/StretchBreakModal";
+import {
+  SessionMiniWindow,
+  useMiniWindow,
+  useMiniWindowSupported,
+} from "@/components/SessionMiniWindow";
 import { playCriticalSlumpAlert } from "@/utils/audioAlert";
 import {
   ALERT_SOUND_OPTIONS,
@@ -111,7 +125,6 @@ const CALIBRATION_CAPTURE_MS = 5_000;
 const BASELINE_UPGRADE_HOLD_MS = 3_000;
 const BASELINE_UPGRADE_MIN_FRAMES = 15;
 const DEFAULT_TITLE = "SpineSense";
-const ALERT_TITLE = "Posture Alert | SpineSense";
 
 type NotificationState = NotificationPermission | "unsupported";
 
@@ -310,6 +323,9 @@ export function SessionWorkspace({
   // running or still waiting to be saved (startedAtRef / completedDurationRef).
   const [hasScoreSamples, setHasScoreSamples] = useState(false);
   const [sessionPending, setSessionPending] = useState(false);
+  const [sessionStartedAt, setSessionStartedAt] = useState<number | null>(null);
+  const miniWindowSupported = useMiniWindowSupported();
+  const { pipWindow, open: openMiniWindow, close: closeMiniWindow } = useMiniWindow();
 
   useEffect(() => {
     settingsRef.current = alertSettings;
@@ -320,14 +336,55 @@ export function SessionWorkspace({
 
   const postureAlerting =
     active && tabHidden && (analysis?.status ?? "GOOD") !== "GOOD";
+  const liveScore = analysis?.score ?? null;
+
+  // While a session runs, the browser tab title shows the live timer and score
+  // so it can be followed from any other tab.
+  const liveTitle = active
+    ? `${postureAlerting || alertActive ? "⚠ Posture alert" : "● Live"} ${formatDuration(
+        elapsedSeconds,
+      )}${liveScore !== null ? ` · Score ${liveScore}` : " · Calibrating"} | SpineSense`
+    : null;
+
+  // Declared before the live-title effect so it captures the page's own title.
+  useEffect(() => {
+    if (!active) return;
+    const previousTitle = document.title || DEFAULT_TITLE;
+    return () => {
+      document.title = previousTitle;
+    };
+  }, [active]);
 
   useEffect(() => {
-    if (!postureAlerting) return;
-    document.title = ALERT_TITLE;
+    if (!liveTitle) return;
+    document.title = liveTitle;
+  }, [liveTitle]);
+
+  // The floating mini window only makes sense while a session runs.
+  useEffect(() => {
+    if (!active) closeMiniWindow();
+  }, [active, closeMiniWindow]);
+
+  // Chrome can open the mini window by itself when the user switches tabs
+  // during a camera session. Best-effort: ignored where unsupported.
+  useEffect(() => {
+    if (!active || !miniWindowSupported || !("mediaSession" in navigator)) return;
+    const action = "enterpictureinpicture" as MediaSessionAction;
+    try {
+      navigator.mediaSession.setActionHandler(action, () => {
+        void openMiniWindow();
+      });
+    } catch {
+      return;
+    }
     return () => {
-      document.title = DEFAULT_TITLE;
+      try {
+        navigator.mediaSession.setActionHandler(action, null);
+      } catch {
+        // Ignore.
+      }
     };
-  }, [postureAlerting]);
+  }, [active, miniWindowSupported, openMiniWindow]);
 
   const requestNotificationPermission = useCallback(async () => {
     if (!("Notification" in window)) return;
@@ -851,6 +908,7 @@ export function SessionWorkspace({
     // Runs inside the click, so the browser allows the later slump alert to play.
     unlockAudio();
     startedAtRef.current = Date.now();
+    setSessionStartedAt(startedAtRef.current);
     completedDurationRef.current = null;
     baselineRef.current = null;
     analysisRef.current = null;
@@ -1123,6 +1181,22 @@ export function SessionWorkspace({
                   Recalibrate
                 </button>
               ) : null}
+              {active && miniWindowSupported ? (
+                <button
+                  type="button"
+                  onClick={() => (pipWindow ? closeMiniWindow() : void openMiniWindow())}
+                  aria-pressed={pipWindow !== null}
+                  title="Keep a small live timer on top of other tabs and apps"
+                  className={`inline-flex h-10 items-center gap-2 rounded-xl border px-4 text-sm font-semibold ${
+                    pipWindow
+                      ? "border-brand bg-brand-soft text-brand"
+                      : "border-slate-200 bg-white text-slate-700 hover:border-brand hover:text-brand"
+                  }`}
+                >
+                  <PictureInPicture2 className="h-4 w-4" aria-hidden="true" />
+                  {pipWindow ? "Close mini view" : "Mini view"}
+                </button>
+              ) : null}
               <button
                 type="button"
                 onClick={() => {
@@ -1365,6 +1439,20 @@ export function SessionWorkspace({
     <>
       {workspace}
       {backgroundPill}
+      {pipWindow && active ? (
+        <SessionMiniWindow
+          pipWindow={pipWindow}
+          startedAt={sessionStartedAt}
+          label={alertActive ? "Slump alert" : analysis ? "Session live" : "Calibrating"}
+          color={tone.color}
+          score={liveScore}
+          alert={alertActive}
+          onReturn={() => {
+            window.focus();
+            if (!visible) router.push(protectedMode ? "/session" : "/demo");
+          }}
+        />
+      ) : null}
     </>
   );
 }
