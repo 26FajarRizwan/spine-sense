@@ -34,6 +34,17 @@ import { useAuth } from "@/lib/useAuth";
 import { useSessionConnection } from "@/components/SessionProvider";
 import { StretchBreakModal } from "@/components/StretchBreakModal";
 import { playCriticalSlumpAlert } from "@/utils/audioAlert";
+import {
+  ALERT_SOUND_OPTIONS,
+  getAlertSoundServerSnapshot,
+  getAlertSoundSnapshot,
+  isAlertSoundId,
+  playAlertSound,
+  preloadFaahFile,
+  saveAlertSound,
+  subscribeToAlertSound,
+  unlockAudio,
+} from "@/utils/alertSounds";
 
 interface SessionWorkspaceProps {
   mode?: "demo" | "authenticated";
@@ -267,6 +278,11 @@ export function SessionWorkspace({
     subscribeToVisibility,
     readTabHidden,
     readTabVisible,
+  );
+  const alertSound = useSyncExternalStore(
+    subscribeToAlertSound,
+    getAlertSoundSnapshot,
+    getAlertSoundServerSnapshot,
   );
   const [stretchOpen, setStretchOpen] = useState(false);
   const [stretchPromptDismissedAt, setStretchPromptDismissedAt] = useState(0);
@@ -832,6 +848,8 @@ export function SessionWorkspace({
   }, [active]);
 
   function startSession() {
+    // Runs inside the click, so the browser allows the later slump alert to play.
+    unlockAudio();
     startedAtRef.current = Date.now();
     completedDurationRef.current = null;
     baselineRef.current = null;
@@ -1006,6 +1024,32 @@ export function SessionWorkspace({
             )}
             Audio {alertSettings.audioAlertsEnabled ? "on" : "off"}
           </button>
+          <label
+            className={`inline-flex h-11 items-center gap-2 rounded-xl border border-slate-200 bg-white pl-3 pr-1 text-sm font-semibold text-slate-700 ${
+              alertSettings.audioAlertsEnabled ? "" : "opacity-50"
+            }`}
+          >
+            <span className="sr-only sm:not-sr-only">Sound</span>
+            <select
+              aria-label="Alert sound"
+              value={alertSound}
+              disabled={!alertSettings.audioAlertsEnabled}
+              onChange={(event) => {
+                const next = event.target.value;
+                if (!isAlertSoundId(next)) return;
+                saveAlertSound(next);
+                if (next === "faah") preloadFaahFile();
+                playAlertSound(next, alertSettings.alertVolume);
+              }}
+              className="h-9 cursor-pointer rounded-lg border-0 bg-transparent pr-1 text-sm font-semibold text-slate-900 outline-none focus:ring-2 focus:ring-brand/30 disabled:cursor-not-allowed"
+            >
+              {ALERT_SOUND_OPTIONS.map((option) => (
+                <option key={option.id} value={option.id}>
+                  {option.label}
+                </option>
+              ))}
+            </select>
+          </label>
           <button
             type="button"
             onClick={() => setPrivacyMode((value) => !value)}

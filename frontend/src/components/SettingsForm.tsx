@@ -6,10 +6,20 @@ import {
   Bell,
   CheckCircle2,
   Mail,
+  Play,
   Ruler,
   Volume2,
 } from "lucide-react";
-import { playCriticalSlumpAlert, playTestCriticalAlert } from "@/utils/audioAlert";
+import { playTestCriticalAlert } from "@/utils/audioAlert";
+import {
+  ALERT_SOUND_OPTIONS,
+  DEFAULT_ALERT_SOUND,
+  loadAlertSound,
+  playAlertSound,
+  preloadFaahFile,
+  saveAlertSound,
+  type AlertSoundId,
+} from "@/utils/alertSounds";
 import {
   DEFAULT_SETTINGS,
   SETTINGS_COLUMNS,
@@ -31,6 +41,8 @@ export function SettingsForm() {
   const [authChecking, setAuthChecking] = useState(true);
   const [settings, setSettings] = useState<UserSettings>(DEFAULT_SETTINGS);
   const [savedSettings, setSavedSettings] = useState<UserSettings>(DEFAULT_SETTINGS);
+  // The alert sound is a browser-only preference (localStorage), never sent to Supabase.
+  const [alertSound, setAlertSound] = useState<AlertSoundId>(DEFAULT_ALERT_SOUND);
   const [savedFlash, setSavedFlash] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -40,6 +52,8 @@ export function SettingsForm() {
 
     async function loadPreferences() {
       if (authLoading) return;
+      setAlertSound(loadAlertSound());
+
       if (!isAuthenticated || !user) {
         router.replace("/login");
         return;
@@ -146,7 +160,14 @@ export function SettingsForm() {
   }
 
   function handleTestSound() {
-    playCriticalSlumpAlert(settings.audioVolume);
+    playAlertSound(alertSound, settings.audioVolume);
+  }
+
+  function handleSelectSound(id: AlertSoundId) {
+    setAlertSound(id);
+    saveAlertSound(id);
+    if (id === "faah") preloadFaahFile();
+    if (settings.audioAlertsEnabled) playAlertSound(id, settings.audioVolume);
   }
 
   function handleTestCritical() {
@@ -319,6 +340,55 @@ export function SettingsForm() {
             checked={settings.desktopAlertsEnabled}
             onChange={(checked) => patch("desktopAlertsEnabled", checked)}
           />
+
+          <fieldset className="min-w-0" disabled={!settings.audioAlertsEnabled}>
+            <legend className="text-sm font-semibold text-ink">Alert sound</legend>
+            <p className="mt-0.5 text-sm leading-6 text-ink-soft">
+              Pick the sound played when a slump is detected. Click one to preview it —
+              the choice is saved instantly on this device only.
+            </p>
+            <div
+              role="radiogroup"
+              aria-label="Alert sound"
+              className={`mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-3 ${
+                settings.audioAlertsEnabled ? "" : "opacity-50"
+              }`}
+            >
+              {ALERT_SOUND_OPTIONS.map((option) => {
+                const selected = option.id === alertSound;
+                return (
+                  <button
+                    key={option.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={selected}
+                    onClick={() => handleSelectSound(option.id)}
+                    className={`flex items-start gap-3 rounded-xl border px-3.5 py-3 text-left transition-colors disabled:cursor-not-allowed ${
+                      selected
+                        ? "border-brand bg-brand-soft ring-2 ring-brand/20"
+                        : "border-line bg-white hover:border-brand/30"
+                    }`}
+                  >
+                    <span
+                      className={`mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full ${
+                        selected ? "bg-brand text-white" : "bg-slate-100 text-ink-soft"
+                      }`}
+                    >
+                      <Play className="h-3.5 w-3.5" aria-hidden="true" />
+                    </span>
+                    <span className="min-w-0">
+                      <span className="block text-sm font-semibold text-ink">
+                        {option.label}
+                      </span>
+                      <span className="mt-0.5 block text-xs leading-5 text-ink-soft">
+                        {option.description}
+                      </span>
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </fieldset>
 
           <div className="max-w-lg">
             <div className="mb-2 flex items-center justify-between gap-3">
